@@ -250,11 +250,12 @@ running).
 
 ### How the daemon decides to save
 
-tmux sends its control clients a notification for each change: a window or pane created, closed, renamed, resized,
-a session renamed, a layout changed. A notification schedules a check two seconds later, so a burst of changes is one
-check. The `--interval` timer checks too: a `cd` or a program started inside a pane sends no notification. A check
-asks tmux for its panes (one `list-panes`), reads `/proc`, and writes a save only if the result differs from the last
-one. The server's output never reaches the daemon (`no-output`).
+tmux sends its control clients a notification for each change: a window or pane created, closed, renamed, resized, a
+session renamed, a layout changed. A change is checked once the server has been quiet for two seconds after the latest
+one, so a burst of changes is one check, and a window whose shell is still starting isn't saved half-made. A server that
+never goes quiet is checked 10 seconds after the first change. The `--interval` timer checks too: a `cd` or a program
+started inside a pane sends no notification. A check asks tmux for its panes (one `list-panes`), reads `/proc`, and
+writes a save only if the result differs from the last one. The server's output never reaches the daemon (`no-output`).
 
 The daemon restores only when the server is new to it. It marks a server it has seen with the global option
 `@revive-seen`, so restarting the daemon, or reloading the configuration, doesn't restore again.
