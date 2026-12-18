@@ -23,16 +23,14 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use tracing::{error, info};
 
-use crate::agents::Env;
 use crate::error::{Error, Result};
 use crate::panes::RestartRules;
-use crate::procfs::Proc;
 use crate::store::Store;
 use crate::tmux::{Control, Socket};
 
@@ -196,11 +194,6 @@ fn run(cli: Cli) -> Result<()> {
             .ok_or_else(|| Error::Other("neither XDG_DATA_HOME nor HOME is set".into()))?,
     };
     let home = home();
-    let proc = Proc::default();
-    let env = Env {
-        proc: &proc,
-        home: &home,
-    };
     match cli.command.as_str() {
         "daemon" => {
             let store = Store::open(&dir)?;
@@ -235,8 +228,8 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )
         }
-        "save" => save(&cli, &Store::open(&dir)?, &env),
-        "restore" => restore_cmd(&cli, &Store::open(&dir)?, &env),
+        "save" => save(&cli, &Store::open(&dir)?, &home),
+        "restore" => restore_cmd(&cli, &Store::open(&dir)?, &home),
         "import" => import(cli, &Store::open(&dir)?),
         "list" => {
             list(&Store::open(&dir)?);
@@ -246,10 +239,10 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn save(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
+fn save(cli: &Cli, store: &Store, home: &Path) -> Result<()> {
     let mut c = Control::connect(&cli.socket, None)?;
     let outcome = (|| {
-        let taken = snapshot::take(&mut c, env, cli.capture)?;
+        let taken = snapshot::take(&mut c, home, cli.capture)?;
         Ok(if taken.snapshot.is_empty() {
             "nothing to save: no session has more than an idle shell".to_owned()
         } else if let Some(p) = store.write(&taken, cli.keep)? {
@@ -261,7 +254,7 @@ fn save(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
     report(&mut c, cli.notify.as_deref(), outcome)
 }
 
-fn restore_cmd(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
+fn restore_cmd(cli: &Cli, store: &Store, home: &Path) -> Result<()> {
     let mut c = Control::connect(&cli.socket, None)?;
     let outcome = (|| {
         let (source, snap) = match &cli.file {
@@ -277,7 +270,7 @@ fn restore_cmd(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
                 rules: &cli.rules,
                 type_others: cli.type_others,
                 store,
-                env,
+                home,
                 prompt_timeout: Duration::from_secs(5),
             },
         )?;

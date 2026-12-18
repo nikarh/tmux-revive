@@ -20,7 +20,7 @@ pub struct Options<'a> {
     /// Type commands that aren't restarted on the prompt, waiting for Enter.
     pub type_others: bool,
     pub store: &'a Store,
-    pub env: &'a Env<'a>,
+    pub home: &'a Path,
     /// How long to wait for a restored shell to show its prompt before typing into it anyway.
     pub prompt_timeout: Duration,
 }
@@ -142,6 +142,7 @@ pub fn restore(c: &mut Control, snap: &Snapshot, o: &Options) -> Result<Report> 
         report: Report::default(),
     };
     let current = live(r.c)?;
+    let env = Env::new(o.home);
     for s in &snap.sessions {
         if s.group_with.is_some() || s.windows.is_empty() {
             continue;
@@ -149,7 +150,7 @@ pub fn restore(c: &mut Control, snap: &Snapshot, o: &Options) -> Result<Report> 
         let mine: Vec<&Live> = current.iter().filter(|l| l.session == s.name).collect();
         let placeholder = match mine.as_slice() {
             [] => r.new_session(&s.name, &s.windows)?,
-            [only] if panes::inspect(o.env, only.pane_pid).command.is_none() => {
+            [only] if panes::inspect(&env, only.pane_pid).command.is_none() => {
                 only.window_id.clone()
             }
             _ => {

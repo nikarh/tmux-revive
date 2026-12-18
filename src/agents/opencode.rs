@@ -5,10 +5,10 @@
 //! the process started, and only when no other opencode works in that directory. Before anything
 //! is written, it uses the session the process was started with (`-s`), if any.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
 use super::flags::{FlagSpec, first_word, flag_value, keep_flags};
 use super::{Agent, Env, strings};
@@ -104,26 +104,49 @@ impl Opencode {
         let db = Self::db(env, pid)?;
         let cwd = env.proc.cwd(pid)?;
         let since = i64::try_from(env.proc.start_epoch(pid)?).ok()?;
+        let mut databases = env.opencode.borrow_mut();
+        let database = databases
+            .entry(db)
+            .or_insert_with_key(|path| Database::open(path));
+        database
+            .as_ref()?
+            .newest(cwd.to_str()?, since.saturating_mul(1000))
+    }
+}
+
+pub(super) struct Database {
+    conn: Connection,
+    queries: Vec<String>,
+}
+
+impl Database {
+    fn open(path: &Path) -> Option<Self> {
         let conn = Connection::open_with_flags(
-            db,
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
         conn.busy_timeout(Duration::from_secs(2)).ok()?;
-        // opencode 2.x stores sessions in session_v2; older versions in session.
-        ["session_v2", "session"].iter().find_map(|table| {
-            conn.query_row(
-                &format!(
+        // A database can have both tables. Prefer 2.x, falling back to older sessions.
+        let queries = ["session_v2", "session"]
+            .into_iter()
+            .filter(|table| conn.table_exists(None, *table).unwrap_or(false))
+            .map(|table| {
+                format!(
                     "SELECT id FROM {table} WHERE parent_id IS NULL AND directory = ?1 \
                      AND time_updated >= ?2 ORDER BY time_updated DESC LIMIT 1"
-                ),
-                (cwd.to_str()?, since.saturating_mul(1000)),
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .filter(|id| id.starts_with("ses_"))
+                )
+            })
+            .collect();
+        Some(Self { conn, queries })
+    }
+
+    fn newest(&self, cwd: &str, since_ms: i64) -> Option<String> {
+        self.queries.iter().find_map(|query| {
+            self.conn
+                .query_row(query, (cwd, since_ms), |row| row.get::<_, String>(0))
+                .ok()
+                .filter(|id| id.starts_with("ses_"))
         })
     }
 }

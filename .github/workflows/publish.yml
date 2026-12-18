@@ -1,9 +1,8 @@
 name: Publish
 
-# Builds the release files once: a .tar.gz of tmux-revive for x86_64 and aarch64, linked against glibc 2.28 or later,
-# and the SBOM of each; then signs and uploads them. Runs when a release is published, and for the `latest`
-# pre-release when the Latest workflow calls it. The archives get signed GitHub attestations of their provenance and
-# SBOMs. Run by hand, it publishes a release's tag again.
+# Build both SQLite variants for x86_64 and aarch64. Sign and upload all four archives and their SBOMs.
+# Runs when a release is published, and for the latest pre-release when the Latest workflow calls it.
+# Run by hand, it publishes a release's tag again.
 on:
   release:
     types: [published]
@@ -92,6 +91,16 @@ jobs:
         with:
           subject-path: out/tmux-revive-aarch64-linux-gnu.tar.gz
           sbom-path: out/tmux-revive-aarch64-linux-gnu.tar.gz.spdx.json
+      - name: Attest the SBOM of tmux-revive-x86_64-linux-gnu-system-sqlite.tar.gz
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/tmux-revive-x86_64-linux-gnu-system-sqlite.tar.gz
+          sbom-path: out/tmux-revive-x86_64-linux-gnu-system-sqlite.tar.gz.spdx.json
+      - name: Attest the SBOM of tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz
+          sbom-path: out/tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz.spdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

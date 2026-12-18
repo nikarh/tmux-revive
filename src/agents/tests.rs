@@ -82,11 +82,10 @@ impl World {
 
     /// What a restore does in each pane.
     fn run(&self) -> Vec<String> {
-        let proc = Proc::new(self.fake.root.clone());
         let home = self.home();
         let env = Env {
-            proc: &proc,
-            home: &home,
+            proc: Proc::new(self.fake.root.clone()),
+            ..Env::new(&home)
         };
         let mut inspected: Vec<_> = self.panes.iter().map(|&p| inspect(&env, p)).collect();
         drop_collisions(&mut inspected);
@@ -244,6 +243,80 @@ fn opencode_db(path: &Path, table: &str, rows: &[(&str, Option<&str>, &str, i64)
         )
         .unwrap();
     }
+}
+
+#[test]
+fn opencode_shares_one_connection_until_the_next_snapshot() {
+    let mut w = World::new();
+    let home = w.home();
+    let path = home.join(".local/share/opencode/opencode.db");
+    let updated = 1_700_000_100_000;
+    opencode_db(
+        &path,
+        "session",
+        &[
+            ("ses_A", None, "/a", updated),
+            ("ses_B", None, "/b", updated),
+        ],
+    );
+    w.running(100, "/a", 5000, &["opencode"]);
+    w.running(200, "/b", 5000, &["opencode"]);
+    let env = Env {
+        proc: Proc::new(w.fake.root.clone()),
+        ..Env::new(&home)
+    };
+    let key = |pid| inspect(&env, pid).found.unwrap().key.unwrap();
+    assert_eq!(key(100), "opencode:ses_A");
+    // A second open of the same path would see the replacement database.
+    let replacement = w.d().join("replacement.db");
+    opencode_db(
+        &replacement,
+        "session_v2",
+        &[
+            ("ses_C", None, "/a", updated),
+            ("ses_D", None, "/b", updated),
+        ],
+    );
+    fs::rename(replacement, path).unwrap();
+    assert_eq!(key(200), "opencode:ses_B");
+    drop(env);
+    assert_eq!(
+        w.run(),
+        ["run: opencode -s ses_C", "run: opencode -s ses_D"]
+    );
+}
+
+#[test]
+fn opencode_uses_each_databases_own_tables() {
+    let mut w = World::new();
+    let data = w.d().join("data");
+    let first = data.join("opencode/opencode.db");
+    let second = data.join("other.db");
+    let updated = 1_700_000_100_000;
+    opencode_db(&first, "session_v2", &[("ses_A", None, "/a", updated)]);
+    opencode_db(
+        &first,
+        "session",
+        &[
+            ("ses_old", None, "/a", updated),
+            ("ses_C", None, "/c", updated),
+        ],
+    );
+    opencode_db(&second, "session", &[("ses_B", None, "/b", updated)]);
+    let xdg = format!("XDG_DATA_HOME={}", data.display());
+    let db = format!("OPENCODE_DB={}", second.display());
+    for (pid, cwd, var) in [(100, "/a", &xdg), (200, "/b", &db), (300, "/c", &xdg)] {
+        w.shell(pid, cwd, Some(pid + 1));
+        w.proc_env(pid + 1, pid, cwd, 5000, &["opencode"], &[var]);
+    }
+    assert_eq!(
+        w.run(),
+        [
+            "run: opencode -s ses_A",
+            "run: opencode -s ses_B",
+            "run: opencode -s ses_C",
+        ]
+    );
 }
 
 #[test]

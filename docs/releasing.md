@@ -6,10 +6,15 @@
    version in `Cargo.toml`, regenerates `CHANGELOG.md` with git-cliff from the conventional commits, and opens a pull
    request titled `Release vX.Y.Z` with the release notes as its body.
 2. Review and merge it. The **Release** workflow tags the merge commit and creates the GitHub release with the notes.
-3. The **Publish** workflow builds tmux-revive for x86_64 and aarch64 with zig and cargo-auditable, which embeds the
-   list of crates in the binary, linked against glibc 2.28. It checks that each needs no newer glibc and no library
-   but glibc's own, signs GitHub attestations of the provenance and the SBOM of each archive, writes `SHA256SUMS`
-   and its GPG signature, and uploads them with the archives and their SBOMs to the release.
+3. The **Publish** workflow builds both SQLite variants for x86_64 and aarch64. It signs GitHub attestations
+   of the provenance and the SBOM of each archive, writes `SHA256SUMS` and its GPG signature, and uploads them
+   with the four archives and their SBOMs.
+
+`mise run package` builds the same files in `out/`. Zig targets glibc 2.28 and cargo-auditable embeds the list
+of crates. For the system build, Zig compiles a shared library for each target from the SQLite source in the
+locked `libsqlite3-sys` crate. It is used only at link time. The executable loads `libsqlite3.so.0` from the
+user's system. The script checks the glibc versions, dynamic dependencies and embedded crate list, and runs
+each native binary with `--version`, so the build host needs the SQLite runtime too.
 
 Every push to `main` also updates the `latest` pre-release (the **Latest** workflow): the tag moves to the new
 commit, the notes list the unreleased changes, and Publish uploads the same files, signed the same way, with the
@@ -22,15 +27,17 @@ at the newest file:
 
 | Asset | Contents |
 | --- | --- |
-| `tmux-revive-x86_64-linux-gnu.tar.gz` | The binary for x86_64, linked against glibc (2.28 or later: RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10 and newer) |
-| `tmux-revive-aarch64-linux-gnu.tar.gz` | The same for aarch64 |
-| `tmux-revive-<arch>-linux-gnu.tar.gz.spdx.json` | The SBOM of each archive (SPDX 2.3 JSON, by Syft): the crates its binary is built from |
+| `tmux-revive-x86_64-linux-gnu.tar.gz` | x86_64, glibc 2.28 or later, SQLite built in |
+| `tmux-revive-aarch64-linux-gnu.tar.gz` | aarch64, glibc 2.28 or later, SQLite built in |
+| `tmux-revive-x86_64-linux-gnu-system-sqlite.tar.gz` | x86_64, glibc 2.28 or later, needs `libsqlite3.so.0` (SQLite 3.45.3 or later) |
+| `tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz` | aarch64, glibc 2.28 or later, needs `libsqlite3.so.0` (SQLite 3.45.3 or later) |
+| `<archive>.spdx.json` | The SBOM of each `.tar.gz` archive (SPDX 2.3 JSON, by Syft) |
 | `SHA256SUMS`, `SHA256SUMS.asc` | Checksums of all of the above and their detached GPG signature |
 
 Each archive is flat: `tmux-revive` (mode 0755), `shell-hook.sh`, `README.md`, `CHANGELOG.md`, `LICENSE-MIT`,
 `LICENSE-APACHE` and `NOTICE`, so `curl -L <url> | tar xz tmux-revive` extracts the executable. Publish deletes any file a release
 has that the new build doesn't, so older names go away from `latest` too. The TPM plugin
-(`scripts/install-binary.sh`) downloads the archive of the release matching the checkout's version and checks the
+(`scripts/install-binary.sh`) downloads the bundled archive of the release matching the checkout's version and checks the
 signature with the key in the checkout, so a release must keep these names.
 
 Dependabot's pull requests are merged by the **Auto-merge** workflow once every required check is green.

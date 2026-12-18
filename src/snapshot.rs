@@ -2,6 +2,7 @@
 //! connection, and a few `/proc` reads per pane.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -369,11 +370,12 @@ pub struct Taken {
 }
 
 /// Takes a snapshot of the server. With `capture`, each pane's scrollback too.
-pub fn take(control: &mut Control, env: &Env, capture: bool) -> Result<Taken, tmux::Error> {
+pub fn take(control: &mut Control, home: &Path, capture: bool) -> Result<Taken, tmux::Error> {
     let rows = parse_rows(&control.lines(&list_command())?);
+    let env = Env::new(home);
     let mut inspected: Vec<(String, Inspected)> = rows
         .iter()
-        .map(|r| (r.pane_id.clone(), panes::inspect(env, r.pane_pid)))
+        .map(|r| (r.pane_id.clone(), panes::inspect(&env, r.pane_pid)))
         .collect();
     let mut list: Vec<Inspected> = inspected.iter().map(|(_, i)| i.clone()).collect();
     panes::drop_collisions(&mut list);

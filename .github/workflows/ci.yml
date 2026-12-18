@@ -58,6 +58,29 @@ jobs:
             archlinux:latest bash -c \
             'pacman -Syu --noconfirm --needed tmux strace dbus jq less > /dev/null && tests/e2e.sh'
 
+  system-sqlite:
+    name: system SQLite and release archives
+    # rusqlite supports system SQLite 3.45.3 and newer.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          install_args: syft
+      - name: Install SQLite and the test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libsqlite3-dev tmux strace dbus-daemon dbus-bin jq less
+      - run: cargo test --locked --no-default-features
+      - run: mise run package
+      - name: Test the system SQLite archive
+        run: |
+          tar xzf out/tmux-revive-x86_64-linux-gnu-system-sqlite.tar.gz tmux-revive
+          tests/e2e.sh ./tmux-revive
+
   deny:
     name: dependency audit
     runs-on: ubuntu-24.04
