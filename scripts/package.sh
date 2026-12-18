@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release builds of tmux-revive, linked against glibc 2.28 or later (RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10 and
 # newer), for x86_64 and aarch64. The release files, in out/, are a .tar.gz of each, flat (`tar xz tmux-revive`
-# extracts the binary): the binary, the shell hook, the README, the changelog and the licenses; and the SBOM of each,
+# extracts the binary): the binary, the shell hook, the README, the changelog, the licenses and NOTICE; and the SBOM of each,
 # <archive>.spdx.json. Each binary carries the list of crates it was built from (cargo-auditable's .dep-v0 section),
 # which `cargo audit bin`, Syft, Trivy and Grype read; the SBOM is Syft's reading of it.
 #
@@ -14,7 +14,7 @@ arches=("$@")
 [[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64)
 glibc=2.28
 version=$(cargo pkgid | sed 's/.*[#@]//')${TMUX_REVIVE_VERSION_SUFFIX:-}
-files=(tmux-revive shell-hook.sh README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE)
+files=(tmux-revive shell-hook.sh README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE)
 rm -rf out target/package
 mkdir -p out
 for arch in "${arches[@]}"; do
@@ -52,7 +52,7 @@ for arch in "${arches[@]}"; do
   stage=target/package/${name}
   mkdir -p "${stage}"
   install -m 0755 "${binary}" "${stage}/tmux-revive"
-  install -m 0644 scripts/shell-hook.sh README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${stage}/"
+  install -m 0644 scripts/shell-hook.sh README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE "${stage}/"
   # The same files give the same archive: no owner, times or order of the machine it was made on.
   tar -C "${stage}" --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -c "${files[@]}" \
     | gzip -9n > "out/${name}.tar.gz"

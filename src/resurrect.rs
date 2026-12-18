@@ -1,7 +1,7 @@
 //! Reading a tmux-resurrect save (tab-separated lines), so that switching from tmux-resurrect
-//! brings the current sessions back once. Commands that a save hook rewrote are understood too:
-//! marked `TMUX_RESTORE=1` (an agent's resume command, to be run), a venv activation before the
-//! command, and a command to be typed on the prompt (`print -rz -- '…'`).
+//! brings the current sessions back once. The commands tmux-restore's save hook rewrote are
+//! understood too: marked `TMUX_RESTORE=1` (an agent's resume command, to be run), a venv
+//! activation before the command, and a command to be typed on the prompt (`print -rz -- '…'`).
 //!
 //! ```text
 //! pane    main 1 0 :- 1 host :/home/x 1 nvim :nvim /home/x/notes.md
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::shell;
 use crate::snapshot::{Pane, Session, Snapshot, VERSION, Window};
 
-/// The mark of a command a save hook rewrote to be run as it is.
+/// tmux-restore's mark on a command it rewrote to be run as it is.
 const MARK: &str = "TMUX_RESTORE=1 ";
 
 /// Where tmux-resurrect keeps its `last` save, if anywhere.

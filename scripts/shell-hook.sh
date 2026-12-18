@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # tmux-revive's shell hook, for bash and zsh: at each prompt, tells tmux which Python virtual
 # environment this pane has active (the pane option @revive-venv), so that a restore activates it
-# again. It runs tmux only when that changes. Source it from ~/.bashrc or ~/.zshrc:
+# again. It runs tmux only when that changes. Ported from tmux-restore's shell hook (MIT, see NOTICE). Source it from ~/.bashrc or ~/.zshrc:
 #   [ -r /usr/share/tmux-revive/shell-hook.sh ] && . /usr/share/tmux-revive/shell-hook.sh
 if [ -n "${TMUX_PANE:-}" ]; then
 	_tmux_revive_venv() {
