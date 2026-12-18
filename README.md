@@ -15,6 +15,12 @@ That line is the whole setup. The daemon restores your last save when the tmux s
 seconds of a change, and once more when the machine shuts down. When the server exits, the daemon waits for the next
 one, and restores into it.
 
+## TL;DR
+
+tmux-resurrect and tmux-continuum, rewritten in Rust to waste less of your laptop's battery. Where they start hundreds
+of processes a minute to check and save your sessions, tmux-revive keeps one connection to tmux open and saves only
+when something changed.
+
 ## Why
 
 tmux-resurrect and tmux-continuum are shell scripts. Each check and each save runs `tmux`, `ps`, `sed`, `awk` and
