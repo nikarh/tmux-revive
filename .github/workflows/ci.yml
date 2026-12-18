@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: fmt, lint, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The toolchain (with clippy and rustfmt) comes from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Only the tools the ci task needs (shellcheck is the lint task's own).
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: shellcheck@0.12.0
+      # rustfmt, clippy, shellcheck, unit tests; every action pinned to a commit and allowed
+      # (.github/allowed-actions.txt).
+      - run: mise run ci
+
+  e2e:
+    name: end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - name: Install tmux and the test's tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends tmux strace dbus-daemon dbus-bin jq less
+      # The tmux of Ubuntu 24.04 (3.4): the older layout format, and control characters escaped in what it prints.
+      - name: Against Ubuntu's tmux
+        run: tests/e2e.sh
+      # The current tmux, in Arch Linux: JSON layouts and floating panes. strace needs ptrace in the container.
+      - name: Against the current tmux
+        run: |
+          docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -v "$PWD:/src" -w /src \
+            archlinux:latest bash -c \
+            'pacman -Syu --noconfirm --needed tmux strace dbus jq less > /dev/null && tests/e2e.sh'
+
+  deny:
+    name: dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

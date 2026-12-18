@@ -1,0 +1,141 @@
+name: Publish
+
+# Builds the release files once: a .tar.gz of tmux-revive for x86_64 and aarch64, linked against glibc 2.28 or later,
+# and the SBOM of each; then signs and uploads them. Runs when a release is published, and for the `latest`
+# pre-release when the Latest workflow calls it. The archives get signed GitHub attestations of their provenance and
+# SBOMs. Run by hand, it publishes a release's tag again.
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      version-suffix:
+        description: Appended to the version from Cargo.toml, e.g. -dev.205+abc1234 (commits up to it, and the commit)
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to (re)publish, e.g. v0.2.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build
+    # Only releases are built when published: the Latest workflow creates the `latest` pre-release once and publishes
+    # it itself.
+    if: >-
+      github.repository_owner == 'nikarh'
+      && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Signed attestations (Sigstore, through GitHub's OIDC token) of the release archives.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the tag matches the version
+        if: startsWith(env.TAG, 'v')
+        run: test "$TAG" = "v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+      - run: rustup toolchain install
+      # cargo-zigbuild's linker wrappers, whose paths change with zig's and cargo-zigbuild's versions, are in every
+      # crate's fingerprint: a cache from other versions would be restored as a full match, rebuilt from scratch and
+      # never saved. So is one without a target the job builds now. The cache is keyed on those versions (not the
+      # rest of mise.toml), the build script and the targets.
+      - name: Build cache key
+        id: zig
+        run: |
+          set -euo pipefail
+          zig=$(sed -nE 's/.*\bzig = "([^"]+)".*/\1/p' mise.toml)
+          zigbuild=$(sed -nE 's/.*cargo-zigbuild"? = "([^"]+)".*/\1/p' mise.toml)
+          [[ -n $zig && -n $zigbuild ]]
+          echo "key=zig$zig-zigbuild$zigbuild" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ steps.zig.outputs.key }}-x86_64-aarch64-gnu-${{ hashFiles('scripts/package.sh') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: syft
+      - name: Build the archives
+        env:
+          TMUX_REVIVE_VERSION_SUFFIX: ${{ inputs.version-suffix }}
+        # The package task installs zig and cargo-zigbuild (mise.toml), and checks the binaries need nothing newer
+        # than glibc 2.28 and say the version expected.
+        run: mise run package
+      - name: Attest the provenance of the archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/*.tar.gz
+      - name: Attest the SBOM of tmux-revive-x86_64-linux-gnu.tar.gz
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/tmux-revive-x86_64-linux-gnu.tar.gz
+          sbom-path: out/tmux-revive-x86_64-linux-gnu.tar.gz.spdx.json
+      - name: Attest the SBOM of tmux-revive-aarch64-linux-gnu.tar.gz
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/tmux-revive-aarch64-linux-gnu.tar.gz
+          sbom-path: out/tmux-revive-aarch64-linux-gnu.tar.gz.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  upload:
+    name: Sign and upload
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: release
+      - name: Import the signing key
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+      - name: Checksums and signature
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          gpg --batch --yes --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
+          cat SHA256SUMS
+      - name: Generate GitHub token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: generate-token
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release/* --clobber
+          # Files a newer build no longer has (on `latest`, which is uploaded to again and again), such as the bare
+          # binaries that used to be uploaded next to the archives.
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            [[ -e release/$name ]] || gh release delete-asset "$TAG" "$name" --yes
+          done
