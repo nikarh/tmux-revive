@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use super::flags::{FlagSpec, first_word, flag_value, keep_flags};
-use super::{Agent, Env, find_uuid, first_line, strings};
+use super::{Agent, Env, find_uuid, first_record, strings};
 use crate::procfs::mtime;
 
 const SPEC: FlagSpec = FlagSpec {
@@ -89,10 +89,7 @@ impl Codex {
 
     /// Your own conversations only: not sub-agents, not `codex exec`.
     fn is_users(path: &Path) -> bool {
-        let Some(line) = first_line(path) else {
-            return false;
-        };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Some(v) = first_record(path) else {
             return false;
         };
         let payload = v.get("payload");
@@ -161,8 +158,7 @@ impl Agent for Codex {
         let mut argv = strings(&["codex", "resume", &id]);
         // Started from another directory, codex would ask which one to use; -C answers.
         if flag_value(&["-C", "--cd"], &args).is_none()
-            && let Some(cwd) = first_line(Path::new(rollout))
-                .and_then(|l| serde_json::from_str::<serde_json::Value>(&l).ok())
+            && let Some(cwd) = first_record(Path::new(rollout))
                 .and_then(|v| Some(v.get("payload")?.get("cwd")?.as_str()?.to_owned()))
         {
             argv.extend(["-C".to_owned(), cwd]);

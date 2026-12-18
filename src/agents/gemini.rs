@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use super::flags::{FlagSpec, first_word, flag_value, keep_flags};
-use super::{Agent, Env, first_line, is_uuid, strings};
+use super::{Agent, Env, first_record, is_uuid, strings};
 use crate::time::parse_iso8601;
 
 const SPEC: FlagSpec = FlagSpec {
@@ -128,9 +128,7 @@ impl Gemini {
             {
                 continue;
             }
-            let Some(head) =
-                first_line(&path).and_then(|l| serde_json::from_str::<serde_json::Value>(&l).ok())
-            else {
+            let Some(head) = first_record(&path) else {
                 continue;
             };
             let Some(start) = head

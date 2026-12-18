@@ -401,6 +401,17 @@ fn rollout(path: &Path, source: &str, thread: &str, cwd: &str) {
 }
 
 #[test]
+fn first_record_reads_only_the_first_line() {
+    let dir = TempDir::new("jsonl");
+    let path = dir.path().join("session.jsonl");
+    fs::write(&path, b"\"first\"\n\xff").unwrap();
+    assert_eq!(super::first_record(&path).unwrap(), "first");
+
+    fs::write(&path, b"\"\xff\"\n\"second\"").unwrap();
+    assert!(super::first_record(&path).is_none());
+}
+
+#[test]
 fn codex() {
     let mut w = World::new();
     let r = w.home().join(".codex/sessions/2026/10/31");

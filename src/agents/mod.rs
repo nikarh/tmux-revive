@@ -171,13 +171,15 @@ fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|&s| s.to_owned()).collect()
 }
 
-/// The first line of a file.
-fn first_line(path: &Path) -> Option<String> {
+/// The first record of a JSON Lines file.
+fn first_record(path: &Path) -> Option<serde_json::Value> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(f).read_line(&mut line).ok()?;
-    Some(line)
+    let mut line = Vec::new();
+    std::io::BufReader::new(f)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    serde_json::from_slice(&line).ok()
 }
 
 #[cfg(test)]
