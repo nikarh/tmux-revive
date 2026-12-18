@@ -1,0 +1,4 @@
+[env]
+# The opencode lookup reads ordinary tables. Skip the optional virtual table
+# modules that libsqlite3-sys enables in the bundled SQLite.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"

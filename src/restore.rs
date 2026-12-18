@@ -96,7 +96,7 @@ fn shell_after_contents(default_shell: &str, default_command: &str) -> String {
 /// The width and height a layout was made for.
 fn layout_size(layout: &str) -> Option<(u32, u32)> {
     if layout.starts_with('{') {
-        let v: serde_json::Value = serde_json::from_str(layout).ok()?;
+        let v: serde_json::Value = serde_json::from_slice(layout.as_bytes()).ok()?;
         let l = v.get("L")?;
         let dim = |k: &str| u32::try_from(l.get(k)?.as_u64()?).ok();
         Some((dim("w")?, dim("h")?))
