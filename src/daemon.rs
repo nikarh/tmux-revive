@@ -1,17 +1,17 @@
-//! The long-running mode: one control connection to the server for its whole life. It restores
-//! when the server has just started, checks for changes on a timer and soon after tmux reports
-//! one (a window or session added, closed or renamed), writes a save only when something
-//! changed, and saves once more when the machine shuts down.
+//! The long-running mode: a control connection to the server for as long as the server runs. It
+//! restores when the server has just started, checks for changes on a timer and soon after tmux
+//! reports one (a window or session added, closed or renamed), writes a save only when something
+//! changed, and saves once more when the machine shuts down. When the server exits, it waits for
+//! a server to come back on the same socket, and connects to that one.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::thread;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
 use crate::agents::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::panes::RestartRules;
 use crate::procfs::Proc;
 use crate::restore;
@@ -38,43 +38,121 @@ pub struct Config {
 }
 
 pub enum Event {
-    Tmux(Note),
+    /// A note of the connection with this number: one that has ended may still have some queued.
+    Tmux(u64, Note),
     /// The machine is shutting down: save, then answer.
     Shutdown(Sender<()>),
 }
 
-impl From<Note> for Event {
-    fn from(n: Note) -> Self {
-        Self::Tmux(n)
-    }
-}
-
 /// Set on the server once a daemon has seen it, so that a daemon started again later (a config
-/// reload, an update) doesn't restore into it.
+/// reload, an update) doesn't restore into it. A new server doesn't have it.
 const SEEN: &str = "@revive-seen";
 
-/// How long to wait for the server to have a session: the daemon is started from the
-/// configuration, before `new-session` has created one.
-const CONNECT_WAIT: Duration = Duration::from_secs(30);
+/// How often to look whether the server is there, while it isn't: a `connect()` to its socket,
+/// which starts no process.
+const SOCKET_POLL: Duration = Duration::from_millis(500);
+
+/// How long to wait before attaching again when the server is there but attaching failed (it has
+/// no session yet, as when the daemon is started from the configuration before `new-session` made
+/// one): first, and at most, doubling in between. Each try starts a tmux client.
+const ATTACH_RETRY: (Duration, Duration) = (Duration::from_millis(200), Duration::from_secs(10));
 
 /// How long after a restore the first check waits.
 const RESTORE_GRACE: Duration = Duration::from_secs(5);
 
-pub fn run(cfg: &Config) -> Result<()> {
-    let store = Store::open(&cfg.dir)?;
-    let Some(_lock) = store.try_lock("daemon.lock")? else {
-        info!("a daemon already runs for {}", cfg.socket.path.display());
-        return Ok(());
-    };
+/// Runs until it fails; the caller holds `daemon.lock`.
+pub fn run(store: &Store, cfg: &Config) -> Result<()> {
     let (tx, rx) = mpsc::channel::<Event>();
-    let mut control = connect(&cfg.socket, &tx)?;
-    info!(socket = %cfg.socket.path.display(), dir = %cfg.dir.display(), "connected");
-
+    if cfg.shutdown_save {
+        shutdown::spawn(tx.clone());
+    }
     let proc = Proc::default();
     let env = Env {
         proc: &proc,
         home: &cfg.home,
     };
+    let mut generation = 0;
+    loop {
+        generation += 1;
+        // After a server exits, its socket answers for a moment longer.
+        let pause = if generation == 1 {
+            Duration::ZERO
+        } else {
+            SOCKET_POLL
+        };
+        let mut control = wait_for_server(&cfg.socket, &tx, &rx, generation, pause);
+        info!(socket = %cfg.socket.path.display(), dir = %cfg.dir.display(), "connected");
+        match serve(&mut control, &rx, generation, store, &env, cfg) {
+            Ok(()) => {}
+            Err(e) if connection_lost(&e) => debug!("{e}"),
+            Err(e) => return Err(e),
+        }
+        drop(control);
+        info!("the tmux server is gone: waiting for it to come back");
+    }
+}
+
+/// Connects, waiting as long as it takes for the server to be there and have a session. Answers a
+/// shutdown meanwhile: with no server there is nothing to save.
+fn wait_for_server(
+    socket: &Socket,
+    tx: &Sender<Event>,
+    rx: &Receiver<Event>,
+    generation: u64,
+    pause: Duration,
+) -> Control {
+    let mut retry = ATTACH_RETRY.0;
+    let mut logged = false;
+    sleep_answering(rx, pause);
+    loop {
+        if socket.alive() {
+            let tx = tx.clone();
+            let sink: tmux::NoteSink = Box::new(move |n| {
+                let _ = tx.send(Event::Tmux(generation, n));
+            });
+            match Control::connect(socket, Some(sink)) {
+                Ok(c) => return c,
+                Err(e) => debug!("attaching: {e}"),
+            }
+        } else {
+            retry = ATTACH_RETRY.0;
+            if !logged {
+                info!("waiting for a tmux server at {}", socket.path.display());
+                logged = true;
+            }
+        }
+        sleep_answering(rx, if socket.alive() { retry } else { SOCKET_POLL });
+        if socket.alive() {
+            retry = (retry * 2).min(ATTACH_RETRY.1);
+        }
+    }
+}
+
+/// Sleeps, but answers a shutdown at once: with no connection there is nothing to save.
+fn sleep_answering(rx: &Receiver<Event>, wait: Duration) {
+    let until = Instant::now() + wait;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Event::Shutdown(ack)) => {
+                info!("shutting down: no tmux server, nothing to save");
+                let _ = ack.send(());
+            }
+            Ok(Event::Tmux(..)) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// Restores into a server it hasn't seen, then saves on changes until the connection ends (`Ok`)
+/// or fails.
+fn serve(
+    control: &mut Control,
+    rx: &Receiver<Event>,
+    generation: u64,
+    store: &Store,
+    env: &Env,
+    cfg: &Config,
+) -> Result<()> {
     let seen = control
         .lines(&format!("show-options -gqv {SEEN}"))?
         .first()
@@ -82,24 +160,22 @@ pub fn run(cfg: &Config) -> Result<()> {
     let mut due = Instant::now();
     if !seen {
         control.run(&format!("set-option -g {SEEN} 1"))?;
-        if cfg.restore && restore_fresh(&mut control, &store, &env, cfg)? {
-            // Give the restored programs a moment to start before the first check.
-            due += RESTORE_GRACE;
+        if cfg.restore {
+            match restore_fresh(control, store, env, cfg) {
+                // Give the restored programs a moment to start before the first check.
+                Ok(true) => due += RESTORE_GRACE,
+                Ok(false) => {}
+                Err(e) if connection_lost(&e) => return Err(e),
+                Err(e) => warn!("restoring: {e}"),
+            }
         }
     }
-    if cfg.shutdown_save {
-        shutdown::spawn(tx.clone());
-    }
-    drop(tx);
-
     loop {
         let wait = due.saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
-            Ok(Event::Tmux(Note::Exit)) | Err(RecvTimeoutError::Disconnected) => {
-                info!("the tmux server is gone");
-                return Ok(());
-            }
-            Ok(Event::Tmux(Note::Notification(n))) => {
+            Ok(Event::Tmux(g, _)) if g != generation => {}
+            Ok(Event::Tmux(_, Note::Exit)) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Event::Tmux(_, Note::Notification(n))) => {
                 if triggers_save(&n) {
                     debug!("{n}");
                     due = due.min(Instant::now() + cfg.debounce);
@@ -107,30 +183,24 @@ pub fn run(cfg: &Config) -> Result<()> {
             }
             Ok(Event::Shutdown(ack)) => {
                 info!("shutting down: saving");
-                save(&mut control, &store, &env, cfg)?;
+                let saved = save(control, store, env, cfg);
                 let _ = ack.send(());
+                saved?;
             }
             Err(RecvTimeoutError::Timeout) => {
-                save(&mut control, &store, &env, cfg)?;
+                save(control, store, env, cfg)?;
                 due = Instant::now() + cfg.interval;
             }
         }
     }
 }
 
-/// Connects, waiting for the server to have a session.
-fn connect(socket: &Socket, tx: &Sender<Event>) -> Result<Control> {
-    let deadline = Instant::now() + CONNECT_WAIT;
-    loop {
-        match Control::connect(socket, Some(tx.clone())) {
-            Ok(c) => return Ok(c),
-            Err(e) if Instant::now() < deadline => {
-                debug!("waiting for the server: {e}");
-                thread::sleep(Duration::from_millis(200));
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
+/// Whether the error means the connection to the server has ended.
+fn connection_lost(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Tmux(tmux::Error::Closed | tmux::Error::Write(_) | tmux::Error::Timeout(_))
+    )
 }
 
 /// Notifications about the structure of sessions; not output, paste buffers or subscriptions.

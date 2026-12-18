@@ -97,6 +97,9 @@ struct Reply {
     lines: Vec<Vec<u8>>,
 }
 
+/// Where a connection's notes go: called on the connection's reader thread.
+pub type NoteSink = Box<dyn Fn(Note) + Send>;
+
 pub struct Control {
     child: Child,
     stdin: ChildStdin,
@@ -107,14 +110,14 @@ impl Control {
     /// Attaches a control-mode client to the server, to any of its sessions. It doesn't receive
     /// pane output, doesn't affect window sizes, moves to another session when its own is closed,
     /// and gets layouts in tmux's JSON format (which describes floating panes).
-    pub fn connect<T: From<Note> + Send + 'static>(
-        socket: &Socket,
-        notes: Option<Sender<T>>,
-    ) -> Result<Self, Error> {
+    pub fn connect(socket: &Socket, notes: Option<NoteSink>) -> Result<Self, Error> {
         if !socket.alive() {
             return Err(Error::NoServer(socket.path.clone()));
         }
+        // -N: attach-session starts a server when there is none (with the user's configuration), as
+        // when the server exits between the check above and the client connecting.
         let mut child = Command::new("tmux")
+            .arg("-N")
             .arg("-S")
             .arg(&socket.path)
             .args([
@@ -216,14 +219,12 @@ fn lines_to_string(lines: &[Vec<u8>]) -> String {
         .join("; ")
 }
 
-fn read_loop<R: BufRead, T: From<Note>>(
-    mut r: R,
-    replies: &Sender<Reply>,
-    notes: Option<&Sender<T>>,
-) {
+/// Reads tmux's output: each block's lines go to `replies`, and notifications to `notes`, ending
+/// with one [`Note::Exit`].
+fn read_loop<R: BufRead>(mut r: R, replies: &Sender<Reply>, notes: Option<&NoteSink>) {
     let notify = |n: Note| {
-        if let Some(tx) = notes {
-            let _ = tx.send(T::from(n));
+        if let Some(sink) = notes {
+            sink(n);
         }
     };
     let mut line = Vec::new();
@@ -255,7 +256,7 @@ fn read_loop<R: BufRead, T: From<Note>>(
         } else if let Some(rest) = line.strip_prefix(b"%begin ") {
             block = Some((rest.to_vec(), Vec::new()));
         } else if line.starts_with(b"%exit") {
-            notify(Note::Exit);
+            break;
         } else if line.starts_with(b"%") {
             notify(Note::Notification(
                 String::from_utf8_lossy(&line).into_owned(),
@@ -378,7 +379,10 @@ mod tests {
 %begin 3 6 1\nbad\n%error 3 6 1\n%exit\n";
         let (tx, rx) = mpsc::channel();
         let (ntx, nrx) = mpsc::channel::<Note>();
-        read_loop(&input[..], &tx, Some(&ntx));
+        let sink: NoteSink = Box::new(move |n| {
+            let _ = ntx.send(n);
+        });
+        read_loop(&input[..], &tx, Some(&sink));
         let replies: Vec<Reply> = rx.try_iter().collect();
         assert_eq!(replies.len(), 3);
         assert!(replies[0].ok && replies[0].lines.is_empty());
@@ -397,7 +401,6 @@ mod tests {
             notes,
             [
                 Note::Notification("%session-changed $0 main".into()),
-                Note::Exit,
                 Note::Exit
             ]
         );
