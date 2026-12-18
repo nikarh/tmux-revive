@@ -10,10 +10,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
-use crate::agents::Env;
 use crate::error::{Error, Result};
 use crate::panes::RestartRules;
-use crate::procfs::Proc;
 use crate::restore;
 use crate::shutdown;
 use crate::snapshot;
@@ -66,11 +64,6 @@ pub fn run(store: &Store, cfg: &Config) -> Result<()> {
     if cfg.shutdown_save {
         shutdown::spawn(tx.clone());
     }
-    let proc = Proc::default();
-    let env = Env {
-        proc: &proc,
-        home: &cfg.home,
-    };
     let mut generation = 0;
     loop {
         generation += 1;
@@ -82,7 +75,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<()> {
         };
         let mut control = wait_for_server(&cfg.socket, &tx, &rx, generation, pause);
         info!(socket = %cfg.socket.path.display(), dir = %cfg.dir.display(), "connected");
-        match serve(&mut control, &rx, generation, store, &env, cfg) {
+        match serve(&mut control, &rx, generation, store, cfg) {
             Ok(()) => {}
             Err(e) if connection_lost(&e) => debug!("{e}"),
             Err(e) => return Err(e),
@@ -150,7 +143,6 @@ fn serve(
     rx: &Receiver<Event>,
     generation: u64,
     store: &Store,
-    env: &Env,
     cfg: &Config,
 ) -> Result<()> {
     let seen = control
@@ -161,7 +153,7 @@ fn serve(
     if !seen {
         control.run(&format!("set-option -g {SEEN} 1"))?;
         if cfg.restore {
-            match restore_fresh(control, store, env, cfg) {
+            match restore_fresh(control, store, cfg) {
                 // Give the restored programs a moment to start before the first check.
                 Ok(true) => due += RESTORE_GRACE,
                 Ok(false) => {}
@@ -183,12 +175,12 @@ fn serve(
             }
             Ok(Event::Shutdown(ack)) => {
                 info!("shutting down: saving");
-                let saved = save(control, store, env, cfg);
+                let saved = save(control, store, cfg);
                 let _ = ack.send(());
                 saved?;
             }
             Err(RecvTimeoutError::Timeout) => {
-                save(control, store, env, cfg)?;
+                save(control, store, cfg)?;
                 due = Instant::now() + cfg.interval;
             }
         }
@@ -224,8 +216,8 @@ fn triggers_save(n: &str) -> bool {
 
 /// Writes a save if anything changed. A tmux error that isn't the connection ending is logged:
 /// the next check tries again.
-fn save(control: &mut Control, store: &Store, env: &Env, cfg: &Config) -> Result<()> {
-    match snapshot::take(control, env, cfg.capture) {
+fn save(control: &mut Control, store: &Store, cfg: &Config) -> Result<()> {
+    match snapshot::take(control, &cfg.home, cfg.capture) {
         Ok(taken) if taken.snapshot.is_empty() => {
             debug!("nothing to save: no session has more than an idle shell");
             Ok(())
@@ -252,8 +244,8 @@ fn save(control: &mut Control, store: &Store, env: &Env, cfg: &Config) -> Result
 
 /// Restores the newest save if the server holds nothing yet (a lone idle shell per session).
 /// Returns whether it restored.
-fn restore_fresh(control: &mut Control, store: &Store, env: &Env, cfg: &Config) -> Result<bool> {
-    let now = snapshot::take(control, env, false)?;
+fn restore_fresh(control: &mut Control, store: &Store, cfg: &Config) -> Result<bool> {
+    let now = snapshot::take(control, &cfg.home, false)?;
     if !now.snapshot.is_empty() {
         info!("the server already has windows: not restoring");
         return Ok(false);
@@ -266,7 +258,7 @@ fn restore_fresh(control: &mut Control, store: &Store, env: &Env, cfg: &Config) 
         rules: &cfg.rules,
         type_others: cfg.type_others,
         store,
-        env,
+        home: &cfg.home,
         prompt_timeout: Duration::from_secs(5),
     };
     let report = restore::restore(control, &snap, &options)?;

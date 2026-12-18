@@ -12,18 +12,29 @@ mod gemini;
 mod opencode;
 mod pi;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::procfs::Proc;
 
-/// What an adapter needs to look at a process.
+/// Shared by the panes of one snapshot. Dropping it closes the opencode databases.
 pub struct Env<'a> {
-    pub proc: &'a Proc,
+    pub proc: Proc,
     /// The user's home, for the agents' default data directories.
     pub home: &'a Path,
+    opencode: RefCell<HashMap<PathBuf, Option<opencode::Database>>>,
 }
 
-impl Env<'_> {
+impl<'a> Env<'a> {
+    pub fn new(home: &'a Path) -> Self {
+        Self {
+            proc: Proc::default(),
+            home,
+            opencode: RefCell::default(),
+        }
+    }
+
     /// A directory an agent keeps its data in: `$var` as the process sees it, else `~/<default>`.
     pub fn agent_dir(&self, pid: i32, var: &str, default: &str) -> PathBuf {
         self.proc
@@ -84,7 +95,7 @@ pub fn detect(env: &Env, pid: i32) -> Option<Found> {
 fn reopen(agent: &dyn Agent, env: &Env, pid: i32) -> Found {
     let name = agent.name();
     let with_scope = |argv: Vec<String>| {
-        let mut out = scope_prefix(env.proc, pid);
+        let mut out = scope_prefix(&env.proc, pid);
         out.extend(argv);
         out
     };
