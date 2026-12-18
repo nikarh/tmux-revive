@@ -58,6 +58,50 @@ const ATTACH_RETRY: (Duration, Duration) = (Duration::from_millis(200), Duration
 /// How long after a restore the first check waits.
 const RESTORE_GRACE: Duration = Duration::from_secs(5);
 
+/// The longest a change waits for the server to go quiet before it is checked anyway.
+const MAX_QUIET_WAIT: Duration = Duration::from_secs(10);
+
+/// When to check next. A change tmux reports is checked once the server has been quiet for
+/// `debounce` after the latest one, so that a window still being made (its shell not started yet)
+/// isn't saved half-made, but at most `MAX_QUIET_WAIT` after the first. Otherwise every `interval`;
+/// while a change waits, it stands in for the timer.
+struct Schedule {
+    interval: Duration,
+    debounce: Duration,
+    timer: Instant,
+    /// The first and the latest change not checked yet.
+    changes: Option<(Instant, Instant)>,
+}
+
+impl Schedule {
+    fn new(cfg: &Config, first: Instant) -> Self {
+        Self {
+            interval: cfg.interval,
+            debounce: cfg.debounce,
+            timer: first,
+            changes: None,
+        }
+    }
+
+    fn change(&mut self, now: Instant) {
+        let first = self.changes.map_or(now, |(first, _)| first);
+        self.changes = Some((first, now));
+    }
+
+    fn due(&self) -> Instant {
+        match self.changes {
+            Some((first, last)) => (last + self.debounce).min(first + MAX_QUIET_WAIT),
+            None => self.timer,
+        }
+    }
+
+    /// A check started at `now`: what changed before it is in it.
+    fn checked(&mut self, now: Instant) {
+        self.changes = None;
+        self.timer = now + self.interval;
+    }
+}
+
 /// Runs until it fails; the caller holds `daemon.lock`.
 pub fn run(store: &Store, cfg: &Config) -> Result<()> {
     let (tx, rx) = mpsc::channel::<Event>();
@@ -149,13 +193,13 @@ fn serve(
         .lines(&format!("show-options -gqv {SEEN}"))?
         .first()
         .is_some_and(|v| !v.is_empty());
-    let mut due = Instant::now();
+    let mut schedule = Schedule::new(cfg, Instant::now());
     if !seen {
         control.run(&format!("set-option -g {SEEN} 1"))?;
         if cfg.restore {
             match restore_fresh(control, store, cfg) {
                 // Give the restored programs a moment to start before the first check.
-                Ok(true) => due += RESTORE_GRACE,
+                Ok(true) => schedule.timer += RESTORE_GRACE,
                 Ok(false) => {}
                 Err(e) if connection_lost(&e) => return Err(e),
                 Err(e) => warn!("restoring: {e}"),
@@ -163,14 +207,14 @@ fn serve(
         }
     }
     loop {
-        let wait = due.saturating_duration_since(Instant::now());
+        let wait = schedule.due().saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(Event::Tmux(g, _)) if g != generation => {}
             Ok(Event::Tmux(_, Note::Exit)) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Event::Tmux(_, Note::Notification(n))) => {
                 if triggers_save(&n) {
                     debug!("{n}");
-                    due = due.min(Instant::now() + cfg.debounce);
+                    schedule.change(Instant::now());
                 }
             }
             Ok(Event::Shutdown(ack)) => {
@@ -180,8 +224,8 @@ fn serve(
                 saved?;
             }
             Err(RecvTimeoutError::Timeout) => {
+                schedule.checked(Instant::now());
                 save(control, store, cfg)?;
-                due = Instant::now() + cfg.interval;
             }
         }
     }
@@ -294,6 +338,60 @@ pub fn newest(store: &Store, socket: &Socket) -> Result<Option<(PathBuf, snapsho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn schedule() -> (Schedule, Instant) {
+        let t0 = Instant::now();
+        let s = Schedule {
+            interval: Duration::from_secs(30),
+            debounce: Duration::from_secs(2),
+            timer: t0 + Duration::from_secs(30),
+            changes: None,
+        };
+        (s, t0)
+    }
+
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn a_change_is_checked_once_the_server_is_quiet() {
+        let (mut s, t0) = schedule();
+        s.change(t0);
+        assert_eq!(s.due(), t0 + secs(2.0));
+        // The window's shell starts and renames it: the check moves.
+        s.change(t0 + secs(0.5));
+        assert_eq!(s.due(), t0 + secs(2.5));
+    }
+
+    #[test]
+    fn a_change_waits_for_quiet_at_most_max_quiet_wait() {
+        let (mut s, t0) = schedule();
+        for i in 0..20 {
+            s.change(t0 + secs(f64::from(i)));
+        }
+        assert_eq!(s.due(), t0 + MAX_QUIET_WAIT);
+    }
+
+    #[test]
+    fn a_change_just_before_the_timer_gets_its_quiet_check() {
+        // The timer is due 20 ms after a window is made: the window's check comes first, 2 s on,
+        // instead of a check of the half-made window and then none until the next interval.
+        let (mut s, t0) = schedule();
+        let window = t0 + secs(29.98);
+        s.change(window);
+        assert_eq!(s.due(), window + secs(2.0));
+        s.checked(s.due());
+        assert_eq!(s.due(), window + secs(32.0));
+    }
+
+    #[test]
+    fn a_change_after_a_check_started_waits_for_its_own() {
+        let (mut s, t0) = schedule();
+        s.checked(t0);
+        s.change(t0 + secs(0.01));
+        assert_eq!(s.due(), t0 + secs(2.01));
+    }
 
     #[test]
     fn notifications_that_trigger() {

@@ -131,10 +131,12 @@ wait_for 10 runs main:1.1 less || fail "the daemon didn't restore"
 ok "the daemon restores when the server starts"
 sleep 7 # its first check, after a restore: what it restored is the last save, nothing new
 [[ $(saves) == "$n" ]] || fail "the daemon saved what it had just restored: $(diff <(jq -S . "$(find "$SAVES" -name "*.json" | sort | tail -2 | head -1)") <(jq -S . "$SAVES/last"))"
-T new-window -d -t main -c /opt
 more_saves() { (($(saves) > n)); }
-wait_for 5 more_saves || fail "no save after a new window"
-grep -q '"/opt"' "$SAVES/last" || fail "the new window isn't in the save"
+T new-window -d -t main -c /opt
+# Not the first save after it: the timer can check while the window is still being made. The
+# check of the change comes once the server has been quiet.
+saved_opt() { grep -q '"/opt"' "$SAVES/last"; }
+wait_for 5 saved_opt || fail "the new window isn't in the save"
 ok "a change is saved within seconds"
 "$BIN" -L "$SOCK" --dir "$SAVES" daemon --no-shutdown-save
 ok "a second daemon for the same server exits at once"
