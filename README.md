@@ -243,9 +243,9 @@ restores an older one.
    for tmux's default server anyway.
 3. resurrect's directory isn't touched. Delete it when you no longer need it.
 
-The import understands resurrect's panes, windows, layouts and grouped sessions, and a few forms of command that a
-save hook may have written into it: a command marked `TMUX_RESTORE=1` to be run as it is (such as an agent's resume
-command), a venv activation before the command, and a command to be typed on the prompt (`print -rz -- '…'`).
+The import understands resurrect's panes, windows, layouts and grouped sessions, and the commands
+[tmux-restore](https://github.com/andrewboldi/tmux-restore) writes into its saves: an agent's resume command, a venv
+activation, and a command to be typed on the prompt.
 
 ## Limits
 
@@ -288,6 +288,12 @@ mise run e2e     # the end-to-end test alone: needs tmux, strace, dbus-daemon, d
 
 The end-to-end test (`tests/e2e.sh`) runs its own tmux servers on a socket of their own, never the default one, and a
 private D-Bus bus for the shutdown save.
+
+## Credits
+
+The coding agent adapters, the restart list and the venv hook are ported from
+[tmux-restore](https://github.com/andrewboldi/tmux-restore) by Andrew Boldi, which adds them to tmux-resurrect as
+shell scripts. Its MIT license is in [NOTICE](NOTICE).
 
 ## License
 

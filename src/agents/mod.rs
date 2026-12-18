@@ -1,7 +1,8 @@
 //! Coding agents whose panes come back on the conversation they were in.
 //!
 //! Each adapter recognizes the agent's process, finds the conversation that process has open from
-//! the agent's own files, and builds the command that reopens it with the same flags.
+//! the agent's own files, and builds the command that reopens it with the same flags. Ported from
+//! tmux-restore's `agents/*.sh` (MIT, see NOTICE).
 
 mod ai_memory;
 mod claude;

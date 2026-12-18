@@ -97,7 +97,8 @@ pub struct RestartRules {
     pub followers: bool,
 }
 
-/// Programs that are safe to start again: tmux-resurrect's defaults, and system monitors.
+/// Programs that are safe to start again: tmux-resurrect's defaults and the monitors tmux-restore
+/// added (MIT, see NOTICE).
 pub const DEFAULT_RESTART: &[&str] = &[
     "vi", "vim", "view", "nvim", "emacs", "man", "less", "more", "tail", "top", "htop", "btop",
     "nvtop", "iotop", "nethogs", "irssi", "weechat", "mutt",

@@ -1,4 +1,5 @@
-//! The adapters against a fake `/proc`: which command each pane gets back.
+//! The adapters against a fake `/proc`, ported from tmux-restore's `tests/agents-unit.sh` (MIT, see
+//! NOTICE): which command each pane gets back.
 
 use std::fs;
 use std::path::{Path, PathBuf};

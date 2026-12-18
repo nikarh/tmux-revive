@@ -27,8 +27,8 @@ at the newest file:
 | `tmux-revive-<arch>-linux-gnu.tar.gz.spdx.json` | The SBOM of each archive (SPDX 2.3 JSON, by Syft): the crates its binary is built from |
 | `SHA256SUMS`, `SHA256SUMS.asc` | Checksums of all of the above and their detached GPG signature |
 
-Each archive is flat: `tmux-revive` (mode 0755), `shell-hook.sh`, `README.md`, `CHANGELOG.md`, `LICENSE-MIT` and
-`LICENSE-APACHE`, so `curl -L <url> | tar xz tmux-revive` extracts the executable. Publish deletes any file a release
+Each archive is flat: `tmux-revive` (mode 0755), `shell-hook.sh`, `README.md`, `CHANGELOG.md`, `LICENSE-MIT`,
+`LICENSE-APACHE` and `NOTICE`, so `curl -L <url> | tar xz tmux-revive` extracts the executable. Publish deletes any file a release
 has that the new build doesn't, so older names go away from `latest` too. The TPM plugin
 (`scripts/install-binary.sh`) downloads the archive of the release matching the checkout's version and checks the
 signature with the key in the checkout, so a release must keep these names.
