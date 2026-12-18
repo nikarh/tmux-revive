@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End to end against real tmux servers on a socket of their own (never tmux's default one), with a
 # minimal configuration: save, kill the server, restore into a fresh one and compare; then the
-# daemon: restore at the server's start, a save soon after a change, no process started after its
-# own tmux client, exit with the server. Usage: tests/e2e.sh [path to tmux-revive]
+# daemon: restore at the server's start, a save soon after a change, no process started besides
+# its tmux client, reconnecting to a new server and restoring into it, the save at shutdown.
+# Usage: tests/e2e.sh [path to tmux-revive]
 set -euo pipefail
 
 BIN=$(realpath "${1:-target/debug/tmux-revive}")
@@ -11,6 +12,8 @@ D=$(mktemp -d)
 SAVES=$D/saves
 bus_pid=
 cleanup() {
+	# The daemons outlive the server: they wait for it to come back.
+	pkill -f "^$BIN daemon --dir $SAVES" 2> /dev/null || true
 	tmux -L "$SOCK" kill-server 2> /dev/null || true
 	[[ -z $bus_pid ]] || kill "$bus_pid" 2> /dev/null || true
 	rm -rf "$D" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$SOCK"
@@ -118,7 +121,7 @@ kill_server
 # The daemon, started from the configuration, under strace when there is one: it counts the
 # programs the daemon starts.
 trace=()
-if command -v strace > /dev/null; then trace=(strace -f -qq -e trace=execve -o "$D/trace"); fi
+if command -v strace > /dev/null; then trace=(strace -f -qq -s 256 -e trace=execve -o "$D/trace"); fi
 printf "run-shell -b '%s %s daemon --dir %s --interval 1s --no-shutdown-save'\n" \
 	"${trace[*]}" "$BIN" "$SAVES" >> "$D/tmux.conf"
 n=$(saves)
@@ -136,16 +139,38 @@ ok "a change is saved within seconds"
 "$BIN" -L "$SOCK" --dir "$SAVES" daemon --no-shutdown-save
 ok "a second daemon for the same server exits at once"
 sleep 2.5 # a few more checks on the timer
+# What the daemon ran: itself (and, started inside tmux, its detached copy) and tmux -C.
+others() {
+	grep 'execve(.*= 0$' "$D/trace" | grep -v "execve(\"$BIN\", \[\"$BIN\", \"daemon\"" \
+		| grep -v 'execve("[^"]*/tmux", \["tmux", "-N", "-S", "[^"]*", "-C", "attach-session"' || true
+}
+clients() { grep -c 'execve(.*"-C", "attach-session".*= 0$' "$D/trace" || true; }
 if [[ -f $D/trace ]]; then
-	execs=$(grep -c 'execve(.*= 0$' "$D/trace" || true)
-	[[ $execs == 2 ]] || fail "the daemon started programs (expected only itself and tmux -C):
-$(grep 'execve(.*= 0$' "$D/trace")"
+	[[ -z $(others) ]] || fail "the daemon started other programs: $(others)"
+	[[ $(clients) == 1 ]] || fail "the daemon started $(clients) tmux clients, not 1"
 	ok "the daemon started no process besides its tmux client"
 fi
-pid=$(pgrep -f "tmux-revive daemon --dir $SAVES" | head -1)
+
+# The server goes and a new one comes: the same daemon connects to it and restores. The new
+# server starts no daemon of its own.
+pid=$(pgrep -f "^$BIN daemon --dir $SAVES")
+sed -i '/^run-shell/d' "$D/tmux.conf"
 kill_server
-wait_for 5 test ! -e "/proc/$pid" || fail "the daemon outlived the server"
-ok "the daemon exits with the server"
+sleep 1.5 # a few looks at the socket while there is no server
+[[ -e /proc/$pid ]] || fail "the daemon exited with the server"
+grep -q 'waiting for it to come back' "$SAVES/daemon.log" || fail "the daemon isn't waiting for the server"
+T new-session -d -s main -x 160 -y 48 -c /tmp
+wait_for 10 runs main:1.1 less || fail "the daemon didn't restore into the new server"
+in_opt() { [[ $(T list-panes -a -F '#{pane_current_path}') == *$'\n'/opt* ]]; }
+wait_for 5 in_opt || fail "the restore into the new server misses the window saved last"
+ok "the daemon connects to a new server and restores into it"
+if [[ -f $D/trace ]]; then
+	[[ -z $(others) ]] || fail "the daemon started other programs: $(others)"
+	ok "waiting for the server and reconnecting started nothing but tmux clients ($(clients) in all)"
+fi
+kill "$pid"
+wait_for 5 test ! -e "/proc/$pid" || fail "the daemon didn't stop"
+kill_server
 
 # The save at shutdown, on a private bus standing in for the system bus: logind isn't there to
 # give a lock, but the daemon still saves on PrepareForShutdown(true).
@@ -172,6 +197,14 @@ if command -v dbus-daemon > /dev/null && command -v dbus-send > /dev/null; then
 	grep -q 'shutting down' "$SAVES/daemon.log" || fail "no shutdown in the log"
 	ok "the daemon saves when the machine shuts down"
 	kill_server
+	# With no server there's nothing to save, and the shutdown isn't held up.
+	no_server() { grep -q 'waiting for it to come back' "$SAVES/daemon.log"; }
+	wait_for 5 no_server || fail "the daemon didn't notice the server is gone"
+	dbus-send --bus="$bus" --type=signal /org/freedesktop/login1 \
+		org.freedesktop.login1.Manager.PrepareForShutdown boolean:true
+	answered() { grep -q 'no tmux server, nothing to save' "$SAVES/daemon.log"; }
+	wait_for 5 answered || fail "a shutdown without a server isn't answered"
+	ok "a shutdown while there is no server is answered at once"
 else
 	echo "skipped: the save at shutdown (no dbus-daemon or dbus-send)"
 fi

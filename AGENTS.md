@@ -18,8 +18,11 @@ what runs where.
   layout format, control characters escaped in what it prints) and the current one (JSON layouts, floating panes).
   When changing what is asked of tmux or how its answers are read, check both, and keep the unit tests' samples of
   each format.
-- The daemon must keep starting no process after its own tmux client: the end-to-end test counts them with
-  `strace -f`. Read `/proc` or ask tmux over the control connection instead.
+- The daemon must start no process besides its tmux client, one per server it connects to (and, started inside
+  tmux, the detached copy of itself): the end-to-end test checks with `strace -f`. Read `/proc` or ask tmux over the
+  control connection instead.
+- Every `tmux` the program starts gets `-N`: a client that finds no server would otherwise start one, with the user's
+  configuration.
 
 ## Documentation
 

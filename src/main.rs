@@ -21,6 +21,8 @@ mod tmux;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -41,8 +43,9 @@ Usage: tmux-revive [OPTIONS] <COMMAND>
 
 Commands:
   daemon   Stay connected to the server: restore when it has just started, save when something
-           changed (checked on a timer and when tmux reports a change), save at shutdown.
-           Meant to be started from tmux.conf: run-shell -b 'tmux-revive daemon'
+           changed (checked on a timer and when tmux reports a change), save at shutdown. When
+           the server exits, wait for the next one and restore into it. Meant to be started
+           from tmux.conf (run-shell -b 'tmux-revive daemon') or as a systemd user service.
   save     Save now
   restore  Bring back the newest save (sessions that exist already are left alone)
   import   Save a tmux-resurrect save (default: its `last`) as a tmux-revive save
@@ -200,20 +203,37 @@ fn run(cli: Cli) -> Result<()> {
     };
     match cli.command.as_str() {
         "daemon" => {
+            let store = Store::open(&dir)?;
+            // Before the log: a second daemon (a config reload) must leave the first one's log alone.
+            let Some(lock) = store.try_lock("daemon.lock")? else {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "tmux-revive: a daemon already runs for {}",
+                    cli.socket.path.display()
+                );
+                return Ok(());
+            };
+            if std::env::var_os("TMUX").is_some() && std::env::var_os(DETACHED).is_none() {
+                drop(lock);
+                return detach();
+            }
             init_daemon_log(&dir)?;
-            daemon::run(&daemon::Config {
-                socket: cli.socket,
-                dir,
-                home,
-                interval: cli.interval,
-                debounce: Duration::from_secs(2),
-                keep: cli.keep,
-                capture: cli.capture,
-                restore: cli.restore,
-                shutdown_save: cli.shutdown_save,
-                rules: cli.rules,
-                type_others: cli.type_others,
-            })
+            daemon::run(
+                &store,
+                &daemon::Config {
+                    socket: cli.socket,
+                    dir,
+                    home,
+                    interval: cli.interval,
+                    debounce: Duration::from_secs(2),
+                    keep: cli.keep,
+                    capture: cli.capture,
+                    restore: cli.restore,
+                    shutdown_save: cli.shutdown_save,
+                    rules: cli.rules,
+                    type_others: cli.type_others,
+                },
+            )
         }
         "save" => save(&cli, &Store::open(&dir)?, &env),
         "restore" => restore_cmd(&cli, &Store::open(&dir)?, &env),
@@ -227,7 +247,7 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn save(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
-    let mut c = Control::connect::<tmux::Note>(&cli.socket, None)?;
+    let mut c = Control::connect(&cli.socket, None)?;
     let outcome = (|| {
         let taken = snapshot::take(&mut c, env, cli.capture)?;
         Ok(if taken.snapshot.is_empty() {
@@ -242,7 +262,7 @@ fn save(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
 }
 
 fn restore_cmd(cli: &Cli, store: &Store, env: &Env) -> Result<()> {
-    let mut c = Control::connect::<tmux::Note>(&cli.socket, None)?;
+    let mut c = Control::connect(&cli.socket, None)?;
     let outcome = (|| {
         let (source, snap) = match &cli.file {
             Some(f) => (f.clone(), Store::load(f)?),
@@ -339,10 +359,37 @@ fn list(store: &Store) {
 
 /// The daemon runs from tmux's `run-shell -b`, whose output would end up in a pane: it logs to a
 /// file in the save directory instead, started afresh each time.
+/// Set in the daemon that [`detach`] starts.
+const DETACHED: &str = "TMUX_REVIVE_DETACHED";
+
+/// Starts the daemon again in a process group of its own, and returns. Started inside tmux (a
+/// `run-shell` job, or a pane), the daemon would get the SIGTERM tmux sends its jobs when the
+/// server exits, or the pane's SIGHUP; out of tmux's reach, it outlives the server and connects to
+/// the next one.
+fn detach() -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| Error::Other(format!("own executable: {e}")))?;
+    std::process::Command::new(&exe)
+        .args(std::env::args_os().skip(1))
+        .env(DETACHED, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(error::io(&exe))?;
+    Ok(())
+}
+
 fn init_daemon_log(dir: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(error::io(dir))?;
     let path = dir.join("daemon.log");
-    let file = std::fs::File::create(&path).map_err(error::io(&path))?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(error::io(&path))?;
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter())
         .with_ansi(false)

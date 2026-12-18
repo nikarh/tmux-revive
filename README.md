@@ -12,7 +12,8 @@ run-shell -b 'tmux-revive daemon'
 ```
 
 That line is the whole setup. The daemon restores your last save when the tmux server starts. It saves within
-seconds of a change, and once more when the machine shuts down.
+seconds of a change, and once more when the machine shuts down. When the server exits, the daemon waits for the next
+one, and restores into it.
 
 ## Why
 
@@ -22,8 +23,9 @@ a minute. Every save is written even when nothing changed, and nothing removes o
 thousands of files.
 
 tmux-revive's daemon stays connected to the server as a [control-mode](https://github.com/tmux/tmux/wiki/Control-Mode)
-client: one `tmux` process for its whole life. It asks tmux what it needs over that connection, and reads the rest from
-`/proc`. A save that is the same as the last one isn't written, and only the newest 20 are kept.
+client: one `tmux` process for as long as the server runs. It asks tmux what it needs over that connection, learns of
+changes from the notifications tmux sends over it, and reads the rest from `/proc`. A save that is the same as the
+last one isn't written, and only the newest 20 are kept.
 
 What it costs, measured on a server with 10 panes and checks every second: the daemon used 10 ms of CPU in 30 seconds
 (about 0.3 ms a check), 4 MB of memory, and started no process besides its tmux client (checked with `strace -f`).
@@ -126,9 +128,34 @@ bind C-s run-shell -b "tmux-revive save --notify '#{client_name}'"
 bind C-r run-shell -b "tmux-revive restore --notify '#{client_name}'"
 ```
 
-`run-shell -b` starts the daemon in the background with the server. Reloading the configuration starts another, which
-sees the first one and exits. With `--notify`, a key binding's save or restore shows its outcome on the status line of
-the client that pressed it.
+`run-shell -b` starts the daemon with the server. Started inside tmux, the daemon moves itself out of tmux's reach (a
+copy of itself in a process group of its own), since tmux ends its `run-shell` jobs when the server exits. So it
+outlives the server, and the next server's configuration finds it running and starts nothing. Reloading the
+configuration doesn't start a second one either. With `--notify`, a key binding's save or restore shows its outcome on
+the status line of the client that pressed it.
+
+### As a systemd user service
+
+Instead of the `run-shell` line, the daemon can run as a service of its own, which waits for the first server too:
+
+```ini
+# ~/.config/systemd/user/tmux-revive.service
+[Unit]
+Description=Save and restore tmux sessions
+
+[Service]
+ExecStart=/usr/bin/tmux-revive daemon
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now tmux-revive.service
+```
+
+It talks to tmux's default server; add `-L <name>` for another one.
 
 ### Python virtual environments
 
@@ -170,8 +197,9 @@ tmux-revive [OPTIONS] <COMMAND>
 
 Commands:
   daemon   Stay connected to the server: restore when it has just started, save when something
-           changed (checked on a timer and when tmux reports a change), save at shutdown.
-           Meant to be started from tmux.conf: run-shell -b 'tmux-revive daemon'
+           changed (checked on a timer and when tmux reports a change), save at shutdown. When
+           the server exits, wait for the next one and restore into it. Meant to be started
+           from tmux.conf (run-shell -b 'tmux-revive daemon') or as a systemd user service.
   save     Save now
   restore  Bring back the newest save (sessions that exist already are left alone)
   import   Save a tmux-resurrect save (default: its `last`) as a tmux-revive save
@@ -205,7 +233,8 @@ Restoring (daemon, restore):
 ```
 
 `RUST_LOG` sets how much is logged (`info` by default, `debug` for every notification and check). The daemon logs to
-`daemon.log` in the save directory, which is started anew each time the daemon starts.
+`daemon.log` in the save directory, which is started anew each time a daemon starts (not when it finds one already
+running).
 
 ### How the daemon decides to save
 
@@ -216,8 +245,17 @@ asks tmux for its panes (one `list-panes`), reads `/proc`, and writes a save onl
 one. The server's output never reaches the daemon (`no-output`).
 
 The daemon restores only when the server is new to it. It marks a server it has seen with the global option
-`@revive-seen`, so restarting the daemon, or reloading the configuration, doesn't restore again. It exits with the
-server.
+`@revive-seen`, so restarting the daemon, or reloading the configuration, doesn't restore again.
+
+### When the server exits
+
+The daemon keeps running. Twice a second it tries to connect to the server's socket, which starts no process. When a
+server answers there, it attaches a new control client and goes on as with the first server: a new server doesn't
+have `@revive-seen`, so the daemon restores the newest save into it. If the server is there but attaching fails (it
+has no session yet), it tries again after 0.2 s, doubling up to 10 s, since each try starts a `tmux` client. The
+client is started with `tmux -N`, so it never starts a server itself. A shutdown while there is no server is let
+through at once: there is nothing to save. To stop the daemon, end it (`pkill -f 'tmux-revive daemon'`, or stop its
+service).
 
 ## Saves
 
@@ -253,6 +291,8 @@ command), a venv activation before the command, and a command to be typed on the
   the tmux of Ubuntu 24.04 (3.4) and the current release.
 - The daemon is a client of the server: `tmux list-clients` shows it, attached to a session, and that session counts
   as attached (`#{session_attached}`). It ignores sizes (`ignore-size`), so it never shrinks a window.
+- The daemon outlives the server, on purpose. It stays in the cgroup it was started in: started from tmux.conf, that is
+  the server's (a `systemd-run --scope` scope stays around while the daemon runs).
 - A command typed on the prompt but not run isn't saved: the pane counts as an idle shell. After a restore, the
   commands typed for you are lost at the next save if you leave them unrun.
 - Restoring can't recreate a session with no last window: whichever window was active before the saved one becomes
