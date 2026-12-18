@@ -89,15 +89,19 @@ It installs `/usr/bin/tmux-revive` and the shell hook as `/usr/share/tmux-revive
 
 ### Release archive
 
-For x86_64 and aarch64, linked against glibc 2.28 or later (RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10 and newer):
+Choose the archive for your architecture (`x86_64` or `aarch64`). Both builds need glibc 2.28 or later.
+
+| Archive | SQLite |
+| --- | --- |
+| `tmux-revive-<arch>-linux-gnu.tar.gz` | Built in. Use this one if you're unsure. |
+| `tmux-revive-<arch>-linux-gnu-system-sqlite.tar.gz` | Smaller. Needs the system's `libsqlite3.so.0` (SQLite 3.45.3 or later) even if you don't use opencode. |
+
+[Download and verify the archive](#verifying-downloads), then install it from the same directory:
 
 ```sh
-curl -fL https://github.com/nikarh/tmux-revive/releases/latest/download/tmux-revive-x86_64-linux-gnu.tar.gz \
-  | tar xz tmux-revive shell-hook.sh
+tar xzf "$archive" tmux-revive shell-hook.sh
 install -m 0755 tmux-revive ~/.local/bin/
 ```
-
-[Verify the download](#verifying-downloads) before you run it.
 
 ### [TPM]
 
@@ -105,9 +109,11 @@ install -m 0755 tmux-revive ~/.local/bin/
 set -g @plugin 'nikarh/tmux-revive'
 ```
 
-The plugin uses `tmux-revive` from `PATH`. Without one, it downloads the release matching the plugin's version into
-the plugin's `bin/` directory, after checking that release's signature against the key in the plugin's checkout. This
-needs `curl` and `gpg`. The plugin starts the daemon and binds `prefix C-s` (save now) and `prefix C-r` (restore the
+The plugin uses `tmux-revive` from `PATH`. Without one, it downloads the bundled archive matching the plugin's
+version, checks the release signature against the key in the plugin's checkout and installs the binary in the
+plugin's `bin/` directory. This needs `curl` and `gpg`.
+
+The plugin starts the daemon and binds `prefix C-s` (save now) and `prefix C-r` (restore the
 newest save). Its options, set before TPM's `run` line:
 
 | Option | Default | |
@@ -122,7 +128,9 @@ newest save). Its options, set before TPM's `run` line:
 cargo install --locked --git https://github.com/nikarh/tmux-revive
 ```
 
-It needs Rust 1.100 or later and a C compiler: SQLite, to read opencode's database, is built in.
+It needs Rust 1.100 or later and a C compiler. The default feature `bundled-sqlite` builds in SQLite to read
+opencode's database. To link against the system's SQLite instead, install its development files and add
+`--no-default-features` to the command above.
 
 ## Setup without TPM
 
@@ -307,20 +315,22 @@ activation, and a command to be typed on the prompt.
 
 ## Verifying downloads
 
-Each release has `SHA256SUMS` and its signature, `SHA256SUMS.asc`, made with the key "tmux-revive releases"
+One signed `SHA256SUMS` covers all four archives and their SBOMs. Set `archive` to the name you chose
+[above](#release-archive). The signature, `SHA256SUMS.asc`, is made with the key "tmux-revive releases"
 (`1D7D6A27F4E93072A0015103B1A738D2A8F804B9`, ed25519, valid until 2029-12-17), which is
 [`docs/signing-key.asc`](docs/signing-key.asc):
 
 ```sh
 base=https://github.com/nikarh/tmux-revive/releases/latest/download
-curl -fLO "$base/tmux-revive-x86_64-linux-gnu.tar.gz" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.asc"
+archive=tmux-revive-x86_64-linux-gnu.tar.gz
+curl -fLO "$base/$archive" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.asc"
 curl -fsSL https://raw.githubusercontent.com/nikarh/tmux-revive/main/docs/signing-key.asc | gpg --import
-gpg --verify SHA256SUMS.asc SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
+gpg --verify SHA256SUMS.asc SHA256SUMS &&
+  awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check
 ```
 
 The archives also have GitHub attestations of where they were built:
-`gh attestation verify tmux-revive-x86_64-linux-gnu.tar.gz -R nikarh/tmux-revive`.
+`gh attestation verify "$archive" -R nikarh/tmux-revive`.
 [docs/releasing.md](docs/releasing.md) describes the release files.
 
 ## Development

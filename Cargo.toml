@@ -10,9 +10,13 @@ keywords = ["tmux", "session", "restore", "resurrect"]
 categories = ["command-line-utilities"]
 rust-version = "1.100"
 
+[features]
+default = ["bundled-sqlite"]
+bundled-sqlite = ["rusqlite/bundled"]
+
 [dependencies]
 pico-args = "0.5.0"
-rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44.0", default-features = false }
 rustix = { version = "1.1.6", features = ["net", "process", "param"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
