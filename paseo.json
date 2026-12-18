@@ -1,0 +1,1 @@
+{ "worktree": { "setup": ["cargo fetch --locked"] } }

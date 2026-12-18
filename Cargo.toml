@@ -1,0 +1,53 @@
+[package]
+name = "tmux-revive"
+version = "0.0.0"
+edition = "2024"
+description = "Saves tmux sessions and brings them back after a reboot, with each pane's program and each coding agent's conversation, without starting processes to save."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nikarh/tmux-revive"
+readme = "README.md"
+keywords = ["tmux", "session", "restore", "resurrect"]
+categories = ["command-line-utilities"]
+rust-version = "1.100"
+
+[dependencies]
+pico-args = "0.5.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["net", "process", "fs", "param"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+similar_names = "allow"
+struct_field_names = "allow"
+match_bool = "allow"
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"

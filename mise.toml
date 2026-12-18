@@ -1,0 +1,49 @@
+# Development tools and tasks. Rust itself comes from rust-toolchain.toml.
+[tools]
+git-cliff = "2.14.2"
+cargo-deny = "0.20.2"
+# The SBOMs (SPDX) of the release archives.
+syft = "1.57.2"
+
+[tasks.fmt]
+description = "Format the Rust code"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "rustfmt check, clippy, and shellcheck of the shell scripts"
+tools = { shellcheck = "0.12.0" }
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --locked --all-targets",
+  "shellcheck tmux-revive.tmux scripts/*.sh tests/*.sh",
+]
+
+[tasks.test]
+description = "Unit tests"
+run = "cargo test --locked"
+
+[tasks.e2e]
+description = "End-to-end test against a tmux server of its own (needs tmux, strace, dbus-daemon, dbus-send, jq)"
+run = ["cargo build --locked", "tests/e2e.sh"]
+
+[tasks.deny]
+description = "Audit dependencies: advisories, licenses, duplicates, sources"
+run = "cargo deny check"
+
+[tasks.ci]
+description = "What CI's check job runs: lint, unit tests, and that every action is pinned and allowed"
+depends = ["lint", "test"]
+run = "scripts/check-actions.sh"
+
+[tasks.check]
+description = "Everything CI checks"
+depends = ["ci", "deny", "e2e"]
+
+[tasks.package]
+description = "Release builds linked against glibc 2.28 or later (x86_64 and aarch64): their .tar.gz and SBOMs in out/"
+tools = { zig = "0.17.1", "github:rust-cross/cargo-zigbuild" = "0.24.1", "github:rust-secure-code/cargo-auditable" = "0.7.8" }
+run = "scripts/package.sh"
+
+[tasks.changelog]
+description = "Regenerate CHANGELOG.md from the commits"
+run = "git cliff --offline -o CHANGELOG.md"
