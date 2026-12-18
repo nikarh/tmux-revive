@@ -2,9 +2,7 @@
 
 Saves your tmux sessions and brings them back after a reboot: sessions, windows, layouts, each pane's directory and
 program, and the conversation each coding agent (Claude Code, Codex, Gemini CLI, opencode, pi) was in. It replaces
-[tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) and
-[tmux-continuum](https://github.com/tmux-plugins/tmux-continuum) with one small program for Linux, which saves without
-starting any processes.
+[tmux-resurrect] and [tmux-continuum] with one small program for Linux, which saves without starting any processes.
 
 ```tmux
 # ~/.tmux.conf
@@ -17,13 +15,13 @@ one, and restores into it.
 
 ## TL;DR
 
-tmux-resurrect and tmux-continuum, rewritten in Rust to waste less of your laptop's battery. Where they start hundreds
-of processes a minute to check and save your sessions, tmux-revive keeps one connection to tmux open and saves only
-when something changed.
+[tmux-resurrect] and [tmux-continuum], rewritten in Rust to waste less of your laptop's battery. Where they start
+hundreds of processes a minute to check and save your sessions, tmux-revive keeps one connection to tmux open and saves
+only when something changed.
 
 ## Why
 
-tmux-resurrect and tmux-continuum are shell scripts. Each check and each save runs `tmux`, `ps`, `sed`, `awk` and
+[tmux-resurrect] and [tmux-continuum] are shell scripts. Each check and each save runs `tmux`, `ps`, `sed`, `awk` and
 others, several times per pane. A desktop with continuum checking from the status line can start hundreds of processes
 a minute. Every save is written even when nothing changed, and nothing removes old saves, so their directory grows to
 thousands of files.
@@ -101,7 +99,7 @@ install -m 0755 tmux-revive ~/.local/bin/
 
 [Verify the download](#verifying-downloads) before you run it.
 
-### TPM
+### [TPM]
 
 ```tmux
 set -g @plugin 'nikarh/tmux-revive'
@@ -288,7 +286,7 @@ restores an older one.
 3. resurrect's directory isn't touched. Delete it when you no longer need it.
 
 The import understands resurrect's panes, windows, layouts and grouped sessions, and the commands
-[tmux-restore](https://github.com/andrewboldi/tmux-restore) writes into its saves: an agent's resume command, a venv
+[tmux-restore] writes into its saves: an agent's resume command, a venv
 activation, and a command to be typed on the prompt.
 
 ## Limits
@@ -338,9 +336,14 @@ private D-Bus bus for the shutdown save.
 ## Credits
 
 The coding agent adapters, the restart list and the venv hook are ported from
-[tmux-restore](https://github.com/andrewboldi/tmux-restore) by Andrew Boldi, which adds them to tmux-resurrect as
+[tmux-restore] by Andrew Boldi, which adds them to tmux-resurrect as
 shell scripts. Its MIT license is in [NOTICE](NOTICE).
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+[tmux-resurrect]: https://github.com/tmux-plugins/tmux-resurrect
+[tmux-continuum]: https://github.com/tmux-plugins/tmux-continuum
+[tmux-restore]: https://github.com/andrewboldi/tmux-restore
+[TPM]: https://github.com/tmux-plugins/tpm
