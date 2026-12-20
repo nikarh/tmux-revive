@@ -4,11 +4,20 @@
 
 1. Run the **Create a release PR** workflow (Actions → Create a release PR → patch / minor / major). It bumps the
    version in `Cargo.toml`, regenerates `CHANGELOG.md` with git-cliff from the conventional commits, and opens a pull
-   request titled `Release vX.Y.Z` with the release notes as its body.
-2. Review and merge it. The **Release** workflow tags the merge commit and creates the GitHub release with the notes.
-3. The **Publish** workflow builds both SQLite variants for x86_64 and aarch64. It signs GitHub attestations
-   of the provenance and the SBOM of each archive, writes `SHA256SUMS` and its GPG signature, and uploads them
-   with the four archives and their SBOMs.
+   request titled `Release vX.Y.Z` (branch `release`, label `release`) with the release notes as its body. It runs
+   cargo and git-cliff in one job with a read-only token, and commits, pushes and opens the pull request in another
+   that runs only git and gh. A pull request opened with the workflow's own token gets its checks only once they are
+   approved, so the workflow approves the runs of the commit it pushed.
+2. Review and merge it. The **Release** workflow tags the merge commit, creates the GitHub release with the notes, and
+   calls **Publish**: a release created with the workflow's token starts no workflows itself.
+3. **Publish** publishes only a tag whose commit is on `main`. It builds both SQLite variants for x86_64 and aarch64
+   from the tag, signs GitHub attestations of the provenance and the SBOM of each archive, writes `SHA256SUMS` and its
+   GPG signature, and uploads them with the four archives and their SBOMs.
+
+Each of Publish's jobs holds one credential at most: the build (cargo, zig, syft, mise) runs with a read-only token
+and no secrets; the attestations with GitHub's OIDC token alone; the signature with the GPG key and no token, running
+only gpg and coreutils (`scripts/sign-release.sh`, fetched from the commit being published); the upload with a token
+that can write to the release, running only gh, on the files the other jobs handed over.
 
 `mise run package` builds the same files in `out/`. Zig targets glibc 2.28 and cargo-auditable embeds the list
 of crates. For the system build, Zig compiles a shared library for each target from the SQLite source in the
@@ -40,27 +49,21 @@ has that the new build doesn't, so older names go away from `latest` too. The TP
 (`scripts/install-binary.sh`) downloads the bundled archive of the release matching the checkout's version and checks the
 signature with the key in the checkout, so a release must keep these names.
 
-Dependabot's pull requests are merged by the **Auto-merge** workflow once every required check is green.
+Dependabot proposes an update only once its release is a week old. The **Auto-merge** workflow merges its pull
+requests once every required check is green, except the GitHub Actions updates, which are merged by hand after a
+look at what changed: actions run next to the release credentials.
 
 ## One-time setup
 
-### Release bot and the `release` environment
+### The `release` environment
 
-The release workflows act as a GitHub App (`nikarh-release-bot`), like the other nikarh repositories: the app needs
-*Contents* and *Pull requests* read & write, and to be installed on the repository. The `release` environment
-(Settings → Environments) only allows the `main` and `release` branches and `v*` tags, and holds these secrets:
+Everything runs with the workflows' own `GITHUB_TOKEN`. The `release` environment (Settings → Environments) only
+allows the `main` branch and `v*` tags, and holds the signing key, the only secret:
 
 | Secret | Value |
 | --- | --- |
-| `APP_CLIENT_ID` | The app's client ID (`Iv…`, on the app's settings page) |
-| `APP_PRIVATE_KEY` | A private key of the app (PEM) |
 | `GPG_PRIVATE_KEY` | ASCII armored private key that signs `SHA256SUMS` |
 | `GPG_PASSPHRASE` | Its passphrase |
-
-```sh
-gh secret set APP_CLIENT_ID --env release --repo nikarh/tmux-revive --body <client id>
-gh secret set APP_PRIVATE_KEY --env release --repo nikarh/tmux-revive < release-bot.private-key.pem
-```
 
 ### GPG signing key
 
