@@ -1,8 +1,18 @@
 name: Publish
 
-# Build both SQLite variants for x86_64 and aarch64. Sign and upload all four archives and their SBOMs.
-# Runs when a release is published, and for the latest pre-release when the Latest workflow calls it.
-# Run by hand, it publishes a release's tag again.
+# Builds both SQLite variants for x86_64 and aarch64, then signs and uploads the four archives and their SBOMs. Runs
+# when Release or Latest call it (for a release, and for the `latest` pre-release of main). Run by hand, it publishes
+# a release's tag again.
+#
+# Each job holds one thing at most, so that the tools the build runs (cargo and its build scripts, zig, syft, mise)
+# never meet a credential, and the credentials never meet each other:
+#
+# - gate: the tag's commit must be on main, so that only what went through main's checks is ever signed. The build
+#   checks out the tag and stops if it has moved since.
+# - build: builds the archives and their SBOMs, with a read-only token and no secrets.
+# - attest: GitHub's OIDC token for the attestations, running only actions/attest.
+# - sign: the GPG key and no token at all, running only coreutils and gpg (scripts/sign-release.sh).
+# - upload: contents: write, running only gh.
 on:
   release:
     types: [published]
@@ -30,24 +40,49 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  build:
-    name: Build
+  gate:
+    name: Check the tag
     # Only releases are built when published: the Latest workflow creates the `latest` pre-release once and publishes
     # it itself.
     if: >-
       github.repository_owner == 'nikarh'
       && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag's commit is on main
+        id: commit
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" main
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$TAG ($commit) is not on main: only commits of main are published"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Publishing $TAG at $commit"
+
+  build:
+    name: Build
+    needs: gate
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
-      # Signed attestations (Sigstore, through GitHub's OIDC token) of the release archives.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: The tag is still at the commit the gate checked
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
       - name: Check the tag matches the version
         if: startsWith(env.TAG, 'v')
         run: test "$TAG" = "v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
@@ -74,9 +109,32 @@ jobs:
       - name: Build the archives
         env:
           TMUX_REVIVE_VERSION_SUFFIX: ${{ inputs.version-suffix }}
-        # The package task installs zig and cargo-zigbuild (mise.toml), and checks the binaries need nothing newer
-        # than glibc 2.28 and say the version expected.
+        # The package task installs zig, cargo-zigbuild and cargo-auditable (mise.toml), and checks the binaries need
+        # nothing newer than glibc 2.28, carry their list of crates and say the version expected.
         run: mise run package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  # Signed with GitHub's Sigstore identity of this workflow: `gh attestation verify` checks a file was built here.
+  # The provenance of the archives, and each archive's SBOM.
+  attest:
+    name: Attest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: out
       - name: Attest the provenance of the archives
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -101,50 +159,67 @@ jobs:
         with:
           subject-path: out/tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz
           sbom-path: out/tmux-revive-aarch64-linux-gnu-system-sqlite.tar.gz.spdx.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: out/*
-          if-no-files-found: error
-          retention-days: 3
 
-  upload:
-    name: Sign and upload
-    needs: [build]
+  # The checksums of the release files and their signature.
+  sign:
+    name: Sign
+    needs: [gate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
+    permissions: {}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: release
-      - name: Import the signing key
-        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-      - name: Checksums and signature
-        working-directory: release
-        run: |
-          sha256sum -- * > SHA256SUMS
-          gpg --batch --yes --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
-          cat SHA256SUMS
-      - name: Generate GitHub token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: generate-token
-        with:
-          client-id: ${{ secrets.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - name: Upload to the release
+      # The script from the commit being published, fetched without a token (the repository is public).
+      - name: Get the signing script
         env:
-          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: >-
+          curl -fsSL -o "$RUNNER_TEMP/sign-release.sh"
+          "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/scripts/sign-release.sh"
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          bash "$RUNNER_TEMP/sign-release.sh" release signatures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures
+          if-no-files-found: error
+          retention-days: 1
+
+  upload:
+    name: Upload
+    needs: [sign, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: signatures
+      - name: Upload to the release
+        run: |
+          set -euo pipefail
+          cp signatures/SHA256SUMS signatures/SHA256SUMS.asc release/
           gh release upload "$TAG" release/* --clobber
-          # Files a newer build no longer has (on `latest`, which is uploaded to again and again), such as the bare
-          # binaries that used to be uploaded next to the archives.
+          # Files a newer build no longer has (on `latest`, which is uploaded to again and again).
           gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
             [[ -e release/$name ]] || gh release delete-asset "$TAG" "$name" --yes
           done

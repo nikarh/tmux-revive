@@ -330,8 +330,9 @@ gpg --verify SHA256SUMS.asc SHA256SUMS &&
   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check
 ```
 
-The archives also have GitHub attestations of where they were built:
-`gh attestation verify "$archive" -R nikarh/tmux-revive`.
+The archives also have GitHub attestations of where they were built,
+`gh attestation verify "$archive" -R nikarh/tmux-revive`, and of what they are made of (their SBOM),
+`gh attestation verify "$archive" -R nikarh/tmux-revive --predicate-type https://spdx.dev/Document/v2.3`.
 [docs/releasing.md](docs/releasing.md) describes the release files.
 
 ## Development
